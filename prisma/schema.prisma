@@ -1,0 +1,437 @@
+// URAGE — Prisma schema
+// Run `npx prisma generate` then `npx prisma migrate dev --name init`
+// on a machine with normal internet access (this sandbox blocks
+// binaries.prisma.sh, so engines can't be fetched here).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Enums ----------
+
+enum Role {
+  VISITOR
+  CLIENT
+  ADMIN
+}
+
+enum ProjectStatus {
+  PLANNING
+  IN_PROGRESS
+  IN_REVIEW
+  DELIVERED
+  COMPLETED
+  ON_HOLD
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  PAID
+  OVERDUE
+  VOID
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+}
+
+enum NotificationType {
+  PROJECT_UPDATE
+  INVOICE
+  MESSAGE
+  BOOKING
+  SYSTEM
+}
+
+// ---------- Core identity ----------
+
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  passwordHash  String?
+  name          String
+  role          Role      @default(VISITOR)
+  avatarUrl     String?
+  phone         String?
+  company       String?
+  isActive      Boolean   @default(true)
+  emailVerified Boolean   @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  sessions      Session[]
+  refreshTokens RefreshToken[]
+  projects      Project[]        @relation("ClientProjects")
+  messages      Message[]
+  invoices      Invoice[]
+  payments      Payment[]
+  bookings      Booking[]
+  notifications Notification[]
+  files         ProjectFile[]
+  auditLogs     AuditLog[]
+
+  @@map("users")
+}
+
+model Session {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userAgent String?
+  ipAddress String?
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@map("sessions")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String
+  revoked   Boolean  @default(false)
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@map("refresh_tokens")
+}
+
+// ---------- Roles & permissions (fine-grained, beyond the base Role enum) ----------
+
+model Permission {
+  id    String @id @default(uuid())
+  key   String @unique // e.g. "projects.delete", "invoices.create"
+  label String
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String     @id @default(uuid())
+  role         Role
+  permissionId String
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([role, permissionId])
+  @@map("role_permissions")
+}
+
+// ---------- Services & pricing (CMS-editable) ----------
+
+model Service {
+  id           String   @id @default(uuid())
+  slug         String   @unique
+  title        String
+  summary      String
+  deliverables String[]
+  order        Int      @default(0)
+  published    Boolean  @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  projects Project[]
+
+  @@map("services")
+}
+
+model PricingPlan {
+  id         String   @id @default(uuid())
+  slug       String   @unique
+  name       String
+  price      Int? // null => "custom" / enterprise
+  tagline    String
+  features   String[]
+  highlighted Boolean @default(false)
+  order      Int      @default(0)
+  published  Boolean  @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("pricing_plans")
+}
+
+// ---------- Portfolio ----------
+
+model Category {
+  id   String @id @default(uuid())
+  name String @unique
+  slug String @unique
+
+  portfolioItems PortfolioItem[]
+  blogPosts      BlogPost[]
+
+  @@map("categories")
+}
+
+model PortfolioItem {
+  id         String   @id @default(uuid())
+  slug       String   @unique
+  name       String
+  tag        String
+  result     String?
+  tools      String[]
+  categoryId String?
+  category   Category? @relation(fields: [categoryId], references: [id])
+  published  Boolean  @default(true)
+  order      Int      @default(0)
+
+  media MediaAsset[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("portfolio_items")
+}
+
+// ---------- Projects (client-facing work) ----------
+
+model Project {
+  id          String        @id @default(uuid())
+  title       String
+  description String?
+  status      ProjectStatus @default(PLANNING)
+  clientId    String
+  client      User          @relation("ClientProjects", fields: [clientId], references: [id])
+  serviceId   String?
+  service     Service?      @relation(fields: [serviceId], references: [id])
+
+  startDate DateTime?
+  dueDate   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  files    ProjectFile[]
+  invoices Invoice[]
+  messages Message[]
+
+  @@map("projects")
+}
+
+model ProjectFile {
+  id        String   @id @default(uuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  uploadedById String
+  uploadedBy   User   @relation(fields: [uploadedById], references: [id])
+  url       String
+  filename  String
+  sizeBytes Int
+  mimeType  String
+
+  createdAt DateTime @default(now())
+
+  @@map("project_files")
+}
+
+// ---------- Messaging & notifications ----------
+
+model Message {
+  id        String   @id @default(uuid())
+  projectId String?
+  project   Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  senderId  String
+  sender    User     @relation(fields: [senderId], references: [id])
+  body      String
+  readAt    DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@map("messages")
+}
+
+model Notification {
+  id      String            @id @default(uuid())
+  userId  String
+  user    User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type    NotificationType
+  title   String
+  body    String?
+  readAt  DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@map("notifications")
+}
+
+// ---------- Contact form submissions (public, pre-account) ----------
+
+model ContactSubmission {
+  id      String   @id @default(uuid())
+  name    String
+  email   String
+  company String?
+  budget  String?
+  service String?
+  message String
+  handled Boolean  @default(false)
+
+  createdAt DateTime @default(now())
+
+  @@map("contact_submissions")
+}
+
+// ---------- Bookings ----------
+
+model Booking {
+  id        String        @id @default(uuid())
+  userId    String?
+  user      User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  name      String
+  email     String
+  scheduledAt DateTime
+  status    BookingStatus @default(PENDING)
+  notes     String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("bookings")
+}
+
+// ---------- Invoices & payments ----------
+
+model Invoice {
+  id          String        @id @default(uuid())
+  number      String        @unique
+  clientId    String
+  client      User          @relation(fields: [clientId], references: [id])
+  projectId   String?
+  project     Project?      @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  amountCents Int
+  currency    String        @default("usd")
+  status      InvoiceStatus @default(DRAFT)
+  dueDate     DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  payments Payment[]
+
+  @@map("invoices")
+}
+
+model Payment {
+  id              String        @id @default(uuid())
+  invoiceId       String?
+  invoice         Invoice?      @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  userId          String
+  user            User          @relation(fields: [userId], references: [id])
+  amountCents     Int
+  currency        String        @default("usd")
+  status          PaymentStatus @default(PENDING)
+  stripePaymentId String?       @unique
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("payments")
+}
+
+// ---------- Blog / CMS content ----------
+
+model BlogPost {
+  id          String    @id @default(uuid())
+  slug        String    @unique
+  title       String
+  excerpt     String
+  contentMd   String
+  categoryId  String?
+  category    Category? @relation(fields: [categoryId], references: [id])
+  tags        String[]
+  published   Boolean   @default(false)
+  publishedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("blog_posts")
+}
+
+model Faq {
+  id       String @id @default(uuid())
+  question String
+  answer   String
+  order    Int    @default(0)
+
+  @@map("faqs")
+}
+
+model Testimonial {
+  id     String @id @default(uuid())
+  quote  String
+  name   String
+  role   String
+  order  Int    @default(0)
+  active Boolean @default(true)
+
+  @@map("testimonials")
+}
+
+// ---------- Media library ----------
+
+model MediaAsset {
+  id              String         @id @default(uuid())
+  url             String
+  filename        String
+  mimeType        String
+  sizeBytes       Int
+  alt             String?
+  portfolioItemId String?
+  portfolioItem   PortfolioItem? @relation(fields: [portfolioItemId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@map("media_assets")
+}
+
+// ---------- Site settings (CMS, single-row style tables) ----------
+
+model SiteSetting {
+  id    String @id @default(uuid())
+  key   String @unique
+  value String
+
+  updatedAt DateTime @updatedAt
+
+  @@map("site_settings")
+}
+
+// ---------- Audit logging ----------
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action    String
+  entity    String
+  entityId  String?
+  metadata  Json?
+  ipAddress String?
+
+  createdAt DateTime @default(now())
+
+  @@map("audit_logs")
+}
